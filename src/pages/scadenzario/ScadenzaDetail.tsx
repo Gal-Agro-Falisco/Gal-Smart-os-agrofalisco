@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import clsx from "clsx";
 import {
   ArrowLeft, Pencil, Banknote, FileDown, Trash2, Loader2, Upload, ExternalLink, ShieldCheck,
-  ShieldAlert, Receipt, Ban, RotateCcw, Link2, FileText,
+  ShieldAlert, Receipt, Ban, RotateCcw, Link2, FileText, ClipboardCheck, FileCode2,
 } from "lucide-react";
 import { supabase } from "../../lib/supabase";
 import { useAuthStore, canWrite, isAdmin } from "../../stores/auth";
@@ -17,6 +17,9 @@ import { etichettaScadenza, oggiISO, scadenzaAperta, scadenzaF24 } from "../../l
 import {
   apriAllegato, caricaAllegato, generaF24Collegati, generaSchedaMandato, prossimoNumeroMandato,
 } from "../../lib/scadenzario";
+import {
+  aggiungiPagamentoGiustificativo, caricaInGiustificativo, copiaInGiustificativo, rendicontaScadenza,
+} from "../../lib/rendicontazioneAuto";
 import {
   MODALITA_PAGAMENTO_LABELS, STATO_SCADENZA_COLORS, STATO_SCADENZA_LABELS, TIPO_SCADENZA_LABELS,
 } from "../../constants";
@@ -57,6 +60,8 @@ export default function ScadenzaDetail() {
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<"annulla" | "elimina" | "ripristina" | null>(null);
   const [mandatoCollegato, setMandatoCollegato] = useState<{ id: string; numero: number; anno: number } | null>(null);
+  const [rendicontando, setRendicontando] = useState(false);
+  const [chiediDistinta, setChiediDistinta] = useState(false);
 
   async function load() {
     if (!id) return;
@@ -186,13 +191,69 @@ export default function ScadenzaDetail() {
     try { nF24 = await generaF24Collegati({ ...sc, ...patch }, pag.data_pagamento); }
     catch (err) { console.error(err); toast.warning("Pagamento registrato, ma non è stato possibile creare la scadenza F24. Inseriscila manualmente."); }
 
+    // Rendicontazione: il pagamento entra anche nella sezione Pagamenti del giustificativo collegato
+    if (sc.giustificativo_id) {
+      try {
+        await aggiungiPagamentoGiustificativo(sc.gal_id, sc.giustificativo_id, {
+          data: pag.data_pagamento,
+          importo: pag.importo_pagato,
+          modalita: pag.modalita_pagamento,
+          riferimento: [pag.mandato_numero ? `Mandato ${pag.mandato_numero}` : "", pag.cro_trn ? `CRO ${pag.cro_trn}` : ""].filter(Boolean).join(" — ") || null,
+        });
+        if (patch.bonifico_path && contabile) {
+          await copiaInGiustificativo(sc.gal_id, sc.giustificativo_id, "bonifico", patch.bonifico_path, contabile.name);
+        }
+      } catch (err) {
+        console.error(err);
+        toast.warning("Pagamento registrato, ma non è stato riportato nel giustificativo: aggiungilo nella rendicontazione.");
+      }
+    }
+
     await audit("UPDATE", `Pagamento registrato: ${formatCurrency(pag.importo_pagato)} — ${sc.beneficiario}`);
     setBusy(false);
     setShowPaga(false);
     toast.success("Pagamento registrato", {
       description: nF24 ? `Creata scadenza F24 entro il ${formatDate(scadenzaF24(pag.data_pagamento))}` : undefined,
     });
+    if (!contabile) setChiediDistinta(true);
     load();
+  }
+
+  /** Distinta del bonifico caricata dopo il pagamento: va nello scadenzario e nel giustificativo collegato */
+  async function caricaDistinta(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setBusy(true);
+    try {
+      const path = await caricaAllegato(sc.gal_id, sc.id, "bonifico", file);
+      const { error } = await supabase.from("gal_scadenze_pagamento").update({ bonifico_path: path, bonifico_nome: file.name }).eq("id", sc.id);
+      if (error) throw error;
+      if (sc.giustificativo_id) await caricaInGiustificativo(sc.gal_id, sc.giustificativo_id, "bonifico", file);
+      toast.success(sc.giustificativo_id ? "Distinta caricata anche nei pagamenti della rendicontazione" : "Distinta caricata");
+      setChiediDistinta(false);
+      load();
+    } catch (err) {
+      console.error(err);
+      toast.error("Caricamento della distinta non riuscito");
+    } finally { setBusy(false); }
+  }
+
+  async function rendiconta() {
+    setRendicontando(true);
+    try {
+      const r = await rendicontaScadenza(sc);
+      await audit("UPDATE", `Rendicontata: giustificativo ${r.nuovo ? "creato" : "collegato"}`);
+      toast.success(r.nuovo ? "Giustificativo creato nella rendicontazione" : "Collegata al giustificativo esistente", {
+        description: [r.regolaApplicata ? "Imputazione compilata con la regola del fornitore." : "", ...r.avvisi].filter(Boolean).join(" ") || undefined,
+      });
+      navigate(`/giustificativi/${r.giustificativoId}`);
+    } catch (err) {
+      console.error(err);
+      toast.error("Creazione del giustificativo non riuscita. Riprova.");
+    } finally {
+      setRendicontando(false);
+    }
   }
 
   async function caricaContabile(e: React.ChangeEvent<HTMLInputElement>) {
@@ -318,6 +379,14 @@ export default function ScadenzaDetail() {
             title={sc.stato !== "pagata" ? "Disponibile dopo la registrazione del pagamento" : "Scarica la scheda per il mandato di pagamento"}>
             <FileDown size={16} /> Scheda mandato
           </button>
+          {sc.giustificativo_id
+            ? <Link to={`/giustificativi/${sc.giustificativo_id}`} className="btn-secondary"><ClipboardCheck size={16} aria-hidden="true" /> Rendicontazione</Link>
+            : write && sc.stato !== "annullata" && sc.tipo !== "f24" && (
+              <button className="btn-secondary" onClick={rendiconta} disabled={rendicontando}
+                title="Crea il giustificativo nella rendicontazione con XML, PDF, pagamento e imputazione">
+                {rendicontando ? <Loader2 size={16} className="animate-spin" /> : <ClipboardCheck size={16} />} Rendiconta
+              </button>
+            )}
           {write && aperta && <button className="btn-primary" onClick={apriPagamento}><Banknote size={16} /> Registra pagamento</button>}
           {write && (aperta || isAdmin(user)) && <button className="btn-secondary" onClick={() => setShowEdit(true)}><Pencil size={16} /> Modifica</button>}
           {write && aperta && <button className="btn-ghost text-gray-500" onClick={() => setConfirm("annulla")} title="Annulla scadenza"><Ban size={16} /></button>}
@@ -428,6 +497,14 @@ export default function ScadenzaDetail() {
           {/* Documenti */}
           <div className="card p-4 space-y-3 text-sm">
             <h2 className="font-semibold text-gray-900 flex items-center gap-2"><FileText size={18} /> Documenti</h2>
+            {sc.xml_path && (
+              <div className="border rounded-lg p-2.5">
+                <div className="text-xs text-gray-500 mb-1">Fattura elettronica XML{sc.sdi_identificativo ? ` — SdI ${sc.sdi_identificativo}` : ""}</div>
+                <button onClick={() => apri(sc.xml_path)} className="flex items-center gap-1.5 text-primary-700 hover:underline text-left w-full">
+                  <FileCode2 size={13} className="flex-shrink-0" /><span className="truncate">{sc.xml_nome ?? "fattura.xml"}</span>
+                </button>
+              </div>
+            )}
             <Documento titolo="Fattura / documento di spesa" nome={sc.fattura_nome} onOpen={() => apri(sc.fattura_path)}
               onUpload={write ? caricaFattura : undefined} busy={busy} />
             <Documento titolo="Contabile bonifico / quietanza" nome={sc.bonifico_nome} onOpen={() => apri(sc.bonifico_path)}
@@ -528,6 +605,21 @@ export default function ScadenzaDetail() {
         )}
       </Modal>
 
+      {/* Dopo il pagamento: distinta del bonifico */}
+      <Modal open={chiediDistinta} onClose={() => setChiediDistinta(false)} title="Pagamento registrato" size="sm">
+        <div className="space-y-4">
+          <p className="text-sm text-gray-700">Vuoi caricare la distinta del bonifico?</p>
+          {sc.giustificativo_id && <p className="text-xs text-gray-500">Verrà inserita anche nella sezione "Bonifico / Giustificativo Pagamento" della rendicontazione.</p>}
+          <div className="flex justify-end gap-2 pt-2 border-t">
+            <button type="button" className="btn-secondary" onClick={() => setChiediDistinta(false)}>No</button>
+            <label className="btn-primary cursor-pointer">
+              {busy ? <Loader2 size={16} className="animate-spin" /> : <Upload size={16} />} Sì, carica
+              <input type="file" className="hidden" accept=".pdf,.jpg,.jpeg,.png,.tif,.tiff" onChange={caricaDistinta} disabled={busy} />
+            </label>
+          </div>
+        </div>
+      </Modal>
+
       <ConfirmDialog
         open={confirm !== null}
         danger={confirm === "elimina"}
@@ -535,7 +627,7 @@ export default function ScadenzaDetail() {
         message={
           confirm === "elimina" ? "La scadenza verrà eliminata definitivamente. Gli F24 collegati resteranno ma senza riferimento."
             : confirm === "annulla" ? "La scadenza non verrà più considerata nei pagamenti da effettuare né nel cash flow."
-              : "La scadenza tornerà 'da pagare'. Gli F24 già creati non vengono eliminati: verificali manualmente."
+              : `La scadenza tornerà 'da pagare'. Gli F24 già creati non vengono eliminati: verificali manualmente.${sc.giustificativo_id ? " Correggi a mano anche il pagamento nella rendicontazione." : ""}`
         }
         confirmLabel={confirm === "elimina" ? "Elimina" : "Conferma"}
         onConfirm={eseguiConferma}

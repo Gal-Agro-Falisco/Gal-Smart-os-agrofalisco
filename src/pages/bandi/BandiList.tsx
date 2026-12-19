@@ -7,6 +7,7 @@ import { supabase } from "../../lib/supabase";
 import { useAuthStore, canWrite } from "../../stores/auth";
 import { useGalStore } from "../../stores/gal";
 import { formatCurrency, formatDate, logAudit, messaggioErrore } from "../../lib/utils";
+import SelectAzioneSsl from "../../components/bandi/SelectAzioneSsl";
 import { toast } from "sonner";
 import { Plus } from "lucide-react";
 import Table, { Column } from "../../components/ui/Table";
@@ -24,6 +25,7 @@ const FORM_INIT = {
   numero: "", tipologia_operazione: "", titolo: "",
   descrizione: "", data_apertura: "", data_chiusura: "",
   dotazione_finanziaria: 0, stato: "aperto",
+  tipologia_intervento: "", azione_ssl: null as string | null,
 };
 
 type BandoRow = Bando & { num_domande: number };
@@ -74,6 +76,8 @@ export default function BandiList() {
       data_chiusura: form.data_chiusura || null,
       dotazione_finanziaria: form.dotazione_finanziaria,
       stato: form.stato,
+      tipologia_intervento: form.tipologia_intervento.trim().toUpperCase() || null,
+      azione_ssl: form.azione_ssl,
     }).select().single();
     if (error) { toast.error(messaggioErrore(error)); setSaving(false); return; }
     await logAudit({ galId: currentGal.id, userId: user.id, username: user.nome_completo, azione: "CREATE", entita: "bando", entitaId: data.id, descrizione: `Creato bando ${form.numero}` });
@@ -124,6 +128,13 @@ export default function BandiList() {
               <label className="label">Tipologia operazione</label>
               <input className="input" value={form.tipologia_operazione} onChange={(e) => setForm({ ...form, tipologia_operazione: e.target.value })} placeholder="es. 19.2.1" />
             </div>
+          </div>
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="label">Tipologia di intervento</label>
+              <input className="input" value={form.tipologia_intervento} onChange={(e) => setForm({ ...form, tipologia_intervento: e.target.value })} placeholder="es. SRD01" />
+            </div>
+            <SelectAzioneSsl value={form.azione_ssl} onChange={(v) => setForm({ ...form, azione_ssl: v })} />
           </div>
           <div>
             <label className="label">Titolo *</label>

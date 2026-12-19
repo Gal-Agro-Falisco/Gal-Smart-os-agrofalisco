@@ -7,6 +7,7 @@ import { supabase } from "../../lib/supabase";
 import { useAuthStore, canWrite, isAdmin } from "../../stores/auth";
 import { useGalStore } from "../../stores/gal";
 import { formatCurrency, formatDate, logAudit, messaggioErrore } from "../../lib/utils";
+import SelectAzioneSsl from "../../components/bandi/SelectAzioneSsl";
 import { toast } from "sonner";
 import { ArrowLeft, Edit, Trash2, Plus, ExternalLink, FileText } from "lucide-react";
 import Modal from "../../components/ui/Modal";
@@ -81,6 +82,7 @@ export default function BandoDetail() {
       titolo: form.titolo, descrizione: form.descrizione,
       data_apertura: form.data_apertura || null, data_chiusura: form.data_chiusura || null,
       dotazione_finanziaria: form.dotazione_finanziaria, stato: form.stato,
+      tipologia_intervento: form.tipologia_intervento?.trim().toUpperCase() || null, azione_ssl: form.azione_ssl ?? null,
       updated_at: new Date().toISOString(),
     }).eq("id", id);
     if (error) { toast.error(messaggioErrore(error)); setSaving(false); return; }
@@ -151,6 +153,8 @@ export default function BandoDetail() {
           <div className="grid grid-cols-2 gap-4">
             <div><label className="label">Numero</label><input className="input" value={form.numero ?? ""} onChange={(e) => setForm({ ...form, numero: e.target.value })} /></div>
             <div><label className="label">Tipologia</label><input className="input" value={form.tipologia_operazione ?? ""} onChange={(e) => setForm({ ...form, tipologia_operazione: e.target.value })} /></div>
+            <div><label className="label">Tipologia di intervento</label><input className="input" placeholder="es. SRD01" value={form.tipologia_intervento ?? ""} onChange={(e) => setForm({ ...form, tipologia_intervento: e.target.value })} /></div>
+            <SelectAzioneSsl value={form.azione_ssl ?? null} onChange={(v) => setForm({ ...form, azione_ssl: v })} />
             <div className="col-span-2"><label className="label">Titolo</label><input className="input" value={form.titolo ?? ""} onChange={(e) => setForm({ ...form, titolo: e.target.value })} /></div>
             <div className="col-span-2"><label className="label">Descrizione</label><textarea className="input" rows={3} value={form.descrizione ?? ""} onChange={(e) => setForm({ ...form, descrizione: e.target.value })} /></div>
             <div><label className="label">Data apertura</label><input className="input" type="date" value={form.data_apertura ?? ""} onChange={(e) => setForm({ ...form, data_apertura: e.target.value })} /></div>
@@ -169,6 +173,7 @@ export default function BandoDetail() {
             <div><p className="text-xs text-gray-400 uppercase tracking-wide">Titolo</p><p className="font-medium">{bando.titolo}</p></div>
             <div><p className="text-xs text-gray-400 uppercase tracking-wide">Stato</p><span className={`badge ${BANDO_STATO_COLORS[bando.stato] ?? "bg-gray-100"}`}>{bando.stato}</span></div>
             <div><p className="text-xs text-gray-400 uppercase tracking-wide">Dotazione finanziaria</p><p className="font-semibold text-lg text-primary-700">{formatCurrency(bando.dotazione_finanziaria)}</p></div>
+            <div><p className="text-xs text-gray-400 uppercase tracking-wide">Strategia (SSL)</p><p>{bando.azione_ssl ? `Azione ${bando.azione_ssl}` : "Collegamento automatico"}{bando.tipologia_intervento ? ` · ${bando.tipologia_intervento}` : ""} <Link to="/strategia" className="text-primary-700 hover:underline text-sm ml-1">monitoraggio</Link></p></div>
             <div><p className="text-xs text-gray-400 uppercase tracking-wide">Periodo</p><p>{formatDate(bando.data_apertura)} {" → "} {formatDate(bando.data_chiusura)}</p></div>
             {bando.descrizione && <div className="col-span-2"><p className="text-xs text-gray-400 uppercase tracking-wide mb-1">Descrizione</p><p className="text-sm text-gray-600">{bando.descrizione}</p></div>}
           </div>

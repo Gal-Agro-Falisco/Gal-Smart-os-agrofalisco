@@ -20,6 +20,7 @@ const BandiList = lazy(() => import("./pages/bandi/BandiList"));
 const BandoDetail = lazy(() => import("./pages/bandi/BandoDetail"));
 const DomandeList = lazy(() => import("./pages/bandi/DomandeList"));
 const DomandaDetail = lazy(() => import("./pages/bandi/DomandaDetail"));
+const StrategiaPage = lazy(() => import("./pages/bandi/StrategiaPage"));
 const SchemiBandoList = lazy(() => import("./pages/bandi/SchemiBandoList"));
 const SchemaBandoDetail = lazy(() => import("./pages/bandi/SchemaBandoDetail"));
 
@@ -36,6 +37,7 @@ const GiustificativiList = lazy(() => import("./pages/rendicontazione/Giustifica
 const GiustificativoDetail = lazy(() => import("./pages/rendicontazione/GiustificativoDetail"));
 const ReportSes = lazy(() => import("./pages/rendicontazione/ReportSes"));
 const FornitoriList = lazy(() => import("./pages/rendicontazione/FornitoriList"));
+const RegoleFornitori = lazy(() => import("./pages/rendicontazione/RegoleFornitori"));
 const PrevisioneList = lazy(() => import("./pages/rendicontazione/PrevisioneList"));
 const QuadroRendicontazione = lazy(() => import("./pages/rendicontazione/QuadroRendicontazione"));
 
@@ -132,6 +134,7 @@ export default function App() {
                       <Route path="/" element={<Dashboard />} />
 
                       {/* Bandi */}
+                      <Route path="/strategia" element={<StrategiaPage />} />
                       <Route path="/schemi-bando" element={<SchemiBandoList />} />
                       <Route path="/schemi-bando/:id" element={<SchemaBandoDetail />} />
                       <Route path="/bandi" element={<BandiList />} />
@@ -153,6 +156,7 @@ export default function App() {
                       <Route path="/giustificativi/:id" element={<GiustificativoDetail />} />
                       <Route path="/report-ses" element={<ReportSes />} />
                       <Route path="/fornitori" element={<FornitoriList />} />
+                      <Route path="/regole-fornitori" element={<RegoleFornitori />} />
                       <Route path="/previsione" element={<PrevisioneList />} />
                       <Route path="/quadro-rendicontazione" element={<QuadroRendicontazione />} />
 

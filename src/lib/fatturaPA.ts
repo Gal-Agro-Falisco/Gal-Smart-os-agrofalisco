@@ -309,3 +309,13 @@ export function readFatturaXml(file: File): Promise<FatturaParsed> {
     reader.readAsText(file, "utf-8");
   });
 }
+
+/** Documento DOM della fattura (senza firma p7m e senza namespace), per letture aggiuntive */
+export function documentoFatturaPA(xmlContent: string): Document {
+  let cleaned = xmlContent.replace(/^\uFEFF/, "");
+  cleaned = extractXmlFromP7m(cleaned);
+  cleaned = stripAllNamespaces(cleaned);
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(cleaned, "application/xml");
+  return doc.querySelector("parsererror") ? parser.parseFromString(cleaned, "text/html") : doc;
+}

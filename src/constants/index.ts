@@ -79,6 +79,47 @@ export const GUIDA_FASI_SCHEMA: Record<number, { cosa: string; riferimento: stri
   },
 };
 
+/** Check list da confermare per ogni passaggio dell'iter (flusso Regione Lazio SRG06 – Sottointervento A) */
+export const CHECKLIST_FASI_SCHEMA: Record<number, { id: string; testo: string }[]> = {
+  1: [
+    { id: "bozza", testo: "Schema (bozza) del bando predisposto dal GAL" },
+    { id: "email_regione", testo: "Bozza inviata via e-mail ai referenti regionali con richiesta di osservazioni" },
+    { id: "versione_condivisa", testo: "Osservazioni della Regione recepite: versione condivisa raggiunta" },
+  ],
+  2: [
+    { id: "veci_inserita", testo: "Profilatura VECI inserita dal DT per l'intervento/azione" },
+    { id: "email_validazione", testo: "E-mail alla Regione per la validazione, con intervento e azione nell'oggetto" },
+    { id: "veci_validata", testo: "Validazione VECI a sistema confermata dalla Regione" },
+  ],
+  3: [
+    { id: "testo_definitivo", testo: "Versione definitiva del testo consolidata e condivisa con la Regione" },
+    { id: "delibera_cda", testo: "Schema approvato dal CdA del GAL (delibera/verbale)" },
+    { id: "pec_regione", testo: "Schema di bando e verbale del CdA inviati alla Regione via PEC" },
+  ],
+  4: [
+    { id: "atto_regionale", testo: "Atto amministrativo regionale di approvazione e validazione dello schema acquisito" },
+  ],
+  5: [
+    { id: "delibera_definitiva", testo: "Bando definitivo approvato dal CdA del GAL" },
+    { id: "conformita", testo: "Verificata la piena conformità del bando definitivo allo schema validato" },
+  ],
+  6: [
+    { id: "parametri_sian", testo: "Parametri del bando definitivo inseriti dal DT sul portale SIAN" },
+    { id: "email_convalida", testo: "Profilazione comunicata via e-mail ai referenti regionali con richiesta di convalida" },
+  ],
+  7: [
+    { id: "convalida_sian", testo: "Convalida definitiva del bando sul portale SIAN effettuata dalla Regione" },
+  ],
+  8: [
+    { id: "pubblicato_sito", testo: "Bando approvato pubblicato sui siti internet istituzionali del GAL" },
+    { id: "firme_pubblicazione", testo: "Pubblicazione curata da Presidente, DT e Segreteria" },
+  ],
+  9: [
+    { id: "modulistica_rna", testo: "Modulistica e informazioni trasmesse via e-mail alla Regione per l'RNA" },
+    { id: "misura_rna", testo: "Misura registrata nel Registro Nazionale Aiuti (codice CAR acquisito)" },
+  ],
+};
+
 // ─── Agenda ──────────────────────────────────────────────────────
 export const FUNZIONI: Funzione[] = ["segreteria", "direttore_tecnico", "raf"];
 

@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import clsx from "clsx";
-import { Plus, Loader2 } from "lucide-react";
+import { Plus, Loader2, FileUp } from "lucide-react";
 import { supabase } from "../../lib/supabase";
 import { useAuthStore, canWrite } from "../../stores/auth";
 import { useGalStore } from "../../stores/gal";
@@ -14,6 +14,7 @@ import { STATO_SCHEMA_COLORS, STATO_SCHEMA_LABELS } from "../../constants";
 import Table, { Column } from "../../components/ui/Table";
 import Modal from "../../components/ui/Modal";
 import { BarraProgresso } from "../agenda/AgendaPage";
+import ImportaBandiModal from "../../components/bandi/ImportaBandiModal";
 import type { FaseSchemaBando, SchemaBando, StatoSchemaBando } from "../../types";
 
 type SchemaRow = SchemaBando & {
@@ -45,6 +46,7 @@ export default function SchemiBandoList() {
   const [loading, setLoading] = useState(true);
   const [filtro, setFiltro] = useState<StatoSchemaBando | "">("");
   const [showModal, setShowModal] = useState(false);
+  const [showImporta, setShowImporta] = useState(false);
   const [form, setForm] = useState(FORM_INIT);
   const [saving, setSaving] = useState(false);
   const navigate = useNavigate();
@@ -144,9 +146,14 @@ export default function SchemiBandoList() {
           </p>
         </div>
         {write && (
-          <button className="btn-primary" onClick={() => setShowModal(true)}>
-            <Plus size={16} aria-hidden="true" /> Nuovo schema di bando
-          </button>
+          <div className="flex gap-2 flex-wrap">
+            <button className="btn-secondary" onClick={() => setShowImporta(true)}>
+              <FileUp size={16} aria-hidden="true" /> Importa da Word
+            </button>
+            <button className="btn-primary" onClick={() => setShowModal(true)}>
+              <Plus size={16} aria-hidden="true" /> Nuovo schema di bando
+            </button>
+          </div>
         )}
       </div>
 
@@ -164,6 +171,8 @@ export default function SchemiBandoList() {
           emptyMessage="Nessuno schema di bando. Crea il primo per tracciare l'iter con la Regione."
           onRowClick={(r) => navigate(`/schemi-bando/${r.id}`)} />
       </div>
+
+      {showImporta && <ImportaBandiModal open={showImporta} onClose={() => setShowImporta(false)} onImportati={load} />}
 
       <Modal open={showModal} onClose={() => setShowModal(false)} title="Nuovo schema di bando" size="lg">
         <form onSubmit={handleCreate} className="space-y-4">

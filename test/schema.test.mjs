@@ -105,6 +105,24 @@ ok("CUP vuoto rifiutato", !!(await come(oper.id, () => prova(() => db.exec("INSE
 await come(oper.id, () => db.exec("UPDATE gal_scadenze_pagamento SET mandato_numero='1/2026' WHERE cig='B1234ABCD5'"));
 ok("numero di mandato non duplicabile", !!(await come(oper.id, () => prova(() => db.exec("UPDATE gal_scadenze_pagamento SET mandato_numero='1/2026' WHERE cig_esente")))));
 
+console.log("Strategia SSL");
+{
+  const [v1] = await come(oper.id, () => q("INSERT INTO gal_ssl_versioni (titolo) VALUES ('SSL approvata') RETURNING id"));
+  const [v2] = await come(oper.id, () => q("INSERT INTO gal_ssl_versioni (titolo) VALUES ('Rimodulazione 1') RETURNING id"));
+  ok("azione del piano inserita", !(await come(oper.id, () => prova(() => q("INSERT INTO gal_ssl_azioni (versione_id, sottointervento, tipo_azione, codice_azione, codice_intervento, costo_totale, spesa_pubblica, quota_feasr) VALUES ($1,'A','ordinaria','A.O1','SRD01',875000,350000,142450)", [v1.id])))));
+  ok("stesso codice azione rifiutato", !!(await come(oper.id, () => prova(() => q("INSERT INTO gal_ssl_azioni (versione_id, sottointervento, tipo_azione, codice_azione) VALUES ($1,'A','ordinaria','a.o1')", [v1.id])))));
+  ok("spesa pubblica oltre il costo rifiutata", !!(await come(oper.id, () => prova(() => q("INSERT INTO gal_ssl_azioni (versione_id, sottointervento, tipo_azione, codice_azione, costo_totale, spesa_pubblica) VALUES ($1,'A','ordinaria','A.O2',100,200)", [v1.id])))));
+  ok("sottointervento sconosciuto rifiutato", !!(await come(oper.id, () => prova(() => q("INSERT INTO gal_ssl_azioni (versione_id, sottointervento, tipo_azione, codice_azione) VALUES ($1,'C','ordinaria','C1')", [v1.id])))));
+  await come(oper.id, () => q("SELECT gal_approva_strategia($1, '2026-02-20', 'Det. G02144')", [v1.id]));
+  await come(oper.id, () => q("SELECT gal_approva_strategia($1, NULL, NULL)", [v2.id]));
+  const st = await q("SELECT id, stato FROM gal_ssl_versioni ORDER BY created_at");
+  ok("nuova approvazione supera la precedente", st.find((r) => r.id === v1.id)?.stato === "superata" && st.find((r) => r.id === v2.id)?.stato === "approvata");
+  ok("due versioni approvate rifiutate", !!(await come(oper.id, () => prova(() => q("UPDATE gal_ssl_versioni SET stato='approvata' WHERE id=$1", [v1.id])))));
+  ok("account non attivo non approva", !!(await come(estraneo.id, () => prova(() => q("SELECT gal_approva_strategia($1, NULL, NULL)", [v1.id])))));
+  ok("operatore non elimina una versione", (await come(oper.id, () => q("DELETE FROM gal_ssl_versioni WHERE id=$1 RETURNING id", [v1.id]))).length === 0);
+  ok("bando collegato a un'azione", (await come(oper.id, () => q("INSERT INTO gal_bandi (titolo, azione_ssl, tipologia_intervento) VALUES ('Bando SRD01','A.O1','SRD01') RETURNING id"))).length === 1);
+}
+
 console.log("Schemi di bando");
 {
   const crea = (dm) => `SELECT gal_crea_schema_bando('Schema SRG06 A1', 'SRG06', 'A', 'A1', NULL, 100000, ${dm}) AS id`;
@@ -116,6 +134,10 @@ console.log("Schemi di bando");
   ok("RNA da fare con de minimis", (await q("SELECT stato FROM gal_schemi_bando_fasi WHERE schema_id=$1 AND numero=9", [s2.id]))[0].stato === "da_fare");
   ok("passaggio duplicato rifiutato", !!(await come(oper.id, () => prova(() => db.exec(`INSERT INTO gal_schemi_bando_fasi (schema_id, numero, titolo) VALUES ('${s.id}', 3, 'Doppio')`)))));
   ok("account non attivo non crea schemi", !!(await come(estraneo.id, () => prova(() => q(crea("false"))))));
+  ok("dati del bando importato salvati", (await come(oper.id, () => q("UPDATE gal_schemi_bando SET tipologia_intervento='SRD01', aliquota_sostegno=60, spesa_minima=50000, spesa_massima=100000 WHERE id=$1 RETURNING id", [s.id]))).length === 1);
+  ok("aliquota oltre il 100% rifiutata", !!(await come(oper.id, () => prova(() => q("UPDATE gal_schemi_bando SET aliquota_sostegno=120 WHERE id=$1", [s.id])))));
+  ok("voce della check list confermata", (await come(oper.id, () => q(`UPDATE gal_schemi_bando_fasi SET checklist='{"bozza":{"fatto":true}}' WHERE schema_id=$1 AND numero=1 RETURNING id`, [s.id]))).length === 1);
+  ok("check list non valida rifiutata", !!(await come(oper.id, () => prova(() => q("UPDATE gal_schemi_bando_fasi SET checklist='[1]' WHERE schema_id=$1 AND numero=1", [s.id])))));
   ok("operatore non elimina uno schema", (await come(oper.id, () => q("DELETE FROM gal_schemi_bando WHERE id=$1 RETURNING id", [s2.id]))).length === 0);
   ok("admin elimina uno schema con i suoi passaggi", (await come(admin.id, () => q("DELETE FROM gal_schemi_bando WHERE id=$1 RETURNING id", [s2.id]))).length === 1
      && (await q("SELECT count(*)::int n FROM gal_schemi_bando_fasi WHERE schema_id=$1", [s2.id]))[0].n === 0);
@@ -167,6 +189,21 @@ console.log("Mandati di pagamento");
   ok("contatori non scrivibili direttamente", !!(await come(oper.id, () => prova(() => db.exec("UPDATE gal_mandati_contatori SET ultimo_numero=0")))) ||
      (await q("SELECT ultimo_numero FROM gal_mandati_contatori WHERE anno=2026"))[0].ultimo_numero > 0);
 }
+
+console.log("Fatture ricevute CGN e regole fornitore");
+ok("importata da CGN senza CUP né CIG accettata", !(await come(oper.id, () => prova(() => db.exec("INSERT INTO gal_scadenze_pagamento (beneficiario, descrizione, data_scadenza, cup, origine, cgn_id_lotto) VALUES ('Fornitore','Fattura 1','2026-12-31','','cgn','L-1')")))));
+ok("stesso lotto CGN non importato due volte", !!(await come(oper.id, () => prova(() => db.exec("INSERT INTO gal_scadenze_pagamento (beneficiario, descrizione, data_scadenza, cup, origine, cgn_id_lotto) VALUES ('Fornitore','Fattura 1','2026-12-31','','cgn','L-1')")))));
+ok("inserita a mano senza CUP ancora rifiutata", !!(await come(oper.id, () => prova(() => db.exec("INSERT INTO gal_scadenze_pagamento (beneficiario, descrizione, data_scadenza, cup, cig) VALUES ('Rossi','X','2026-12-31','','Z1')")))));
+ok("origine sconosciuta rifiutata", !!(await come(oper.id, () => prova(() => db.exec("INSERT INTO gal_scadenze_pagamento (beneficiario, descrizione, data_scadenza, cup, origine) VALUES ('Rossi','X','2026-12-31','','emessa')")))));
+ok("fattura da file XML senza CUP accettata", !(await come(oper.id, () => prova(() => db.exec("INSERT INTO gal_scadenze_pagamento (beneficiario, descrizione, data_scadenza, cup, origine) VALUES ('Fornitore','Fattura 2','2026-12-31','','xml')")))));
+ok("operatore crea una regola fornitore", !(await come(oper.id, () => prova(() => db.exec("INSERT INTO gal_regole_fornitore (partita_iva, intervento, categoria_spesa) VALUES ('01234567890','SRG06','spese_personale')")))));
+ok("regola senza fornitore né P.IVA rifiutata", !!(await come(oper.id, () => prova(() => db.exec("INSERT INTO gal_regole_fornitore (intervento) VALUES ('SRG06')")))));
+ok("una sola regola per P.IVA", !!(await come(oper.id, () => prova(() => db.exec("INSERT INTO gal_regole_fornitore (partita_iva) VALUES (' 01234567890 ')")))));
+ok("operatore elimina una regola", (await come(oper.id, () => q("DELETE FROM gal_regole_fornitore RETURNING id"))).length === 1);
+ok("credenziali CGN: una riga pronta", (await q("SELECT count(*)::int n FROM gal_integrazione_cgn"))[0].n === 1);
+ok("credenziali CGN: l'operatore non le modifica", (await come(oper.id, () => q("UPDATE gal_integrazione_cgn SET api_key='x' RETURNING id"))).length === 0);
+ok("credenziali CGN: l'admin le salva", (await come(admin.id, () => q("UPDATE gal_integrazione_cgn SET api_key='k', codice_fiscale='CF' RETURNING id"))).length === 1);
+ok("credenziali CGN: account non attivo non le vede", (await come(estraneo.id, () => q("SELECT * FROM gal_integrazione_cgn"))).length === 0);
 
 console.log("Agenda e archivio");
 const [pr] = await come(oper.id, () => q("INSERT INTO gal_agenda_pratiche (titolo, responsabile, data_scadenza) VALUES ('CdA','segreteria','2026-11-10') RETURNING id, created_by"));

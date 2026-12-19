@@ -9,6 +9,7 @@ import { logAudit, messaggioErrore } from "../lib/utils";
 import { toast } from "sonner";
 import { Save, Settings2, Building2, User } from "lucide-react";
 import type { Gal } from "../types";
+import CgnImpostazioni from "../components/impostazioni/CgnImpostazioni";
 
 export default function Impostazioni() {
   const user = useAuthStore((s) => s.user);
@@ -120,6 +121,8 @@ export default function Impostazioni() {
       )}
 
       {/* App info */}
+      {admin && <CgnImpostazioni />}
+
       <div className="card p-6 space-y-2">
         <h2 className="font-semibold flex items-center gap-2"><Settings2 size={16} className="text-green-700" /> Informazioni</h2>
         <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">

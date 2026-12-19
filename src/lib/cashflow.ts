@@ -28,6 +28,8 @@ export function costruisciFlussi(scadenze: ScadenzaPagamento[], movimenti: Movim
   const out: Flusso[] = [];
   for (const s of scadenze) {
     if (s.stato === "annullata") continue;
+    // Pagamenti storici ricostruiti dai giustificativi senza conto: già contabilizzati nei saldi iniziali
+    if (s.stato === "pagata" && s.origine === "giustificativo" && !s.conto_id) continue;
     if (s.stato === "pagata") {
       out.push({
         data: s.data_pagamento ?? s.data_scadenza,

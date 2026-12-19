@@ -15,7 +15,7 @@ import { useGalStore } from "../../stores/gal";
 import { formatCurrency, formatDate, logAudit, messaggioErrore } from "../../lib/utils";
 import { oggiISO } from "../../lib/scadenze";
 import {
-  BUCKET_DOCUMENTI, GUIDA_FASI_SCHEMA, STATO_FASE_COLORS, STATO_FASE_LABELS,
+  BUCKET_DOCUMENTI, CHECKLIST_FASI_SCHEMA, GUIDA_FASI_SCHEMA, STATO_FASE_COLORS, STATO_FASE_LABELS,
   STATO_SCHEMA_COLORS, STATO_SCHEMA_LABELS,
 } from "../../constants";
 import Modal from "../../components/ui/Modal";
@@ -23,7 +23,8 @@ import ConfirmDialog from "../../components/ui/ConfirmDialog";
 import AttachmentPanel from "../../components/ui/AttachmentPanel";
 import { BarraProgresso } from "../agenda/AgendaPage";
 import { avanzamentoSchema, codiceSchema } from "./SchemiBandoList";
-import type { Bando, FaseSchemaBando, SchemaBando, StatoFaseSchema, StatoSchemaBando } from "../../types";
+import SelectAzioneSsl from "../../components/bandi/SelectAzioneSsl";
+import type { Bando, FaseSchemaBando, SchemaBando, StatoFaseSchema, StatoSchemaBando, VoceChecklistConfermata } from "../../types";
 
 /** Passaggio la cui conclusione rende il bando "pubblicato" */
 const FASE_PUBBLICAZIONE = 8;
@@ -37,6 +38,13 @@ const ICONA_FASE: Record<StatoFaseSchema, React.ReactNode> = {
   completata: <CheckCircle2 size={22} className="text-green-600" aria-hidden="true" />,
   non_applicabile: <CircleDashed size={22} className="text-gray-300" aria-hidden="true" />,
 };
+
+/** Voci della check list del passaggio e quante sono confermate */
+function statoChecklist(f: Pick<FaseSchemaBando, "numero" | "checklist">) {
+  const voci = CHECKLIST_FASI_SCHEMA[f.numero] ?? [];
+  const confermate = voci.filter((v) => f.checklist?.[v.id]?.fatto).length;
+  return { voci, confermate, completa: confermate === voci.length };
+}
 
 type FormFase = Pick<FaseSchemaBando, "stato"> & { data_avvio: string; data_completamento: string; riferimento: string; note: string };
 
@@ -131,11 +139,37 @@ export default function SchemaBandoDetail() {
   }
 
   async function completaRapido(f: FaseSchemaBando) {
+    const { voci } = statoChecklist(f);
+    const checklist: Record<string, VoceChecklistConfermata> = { ...(f.checklist ?? {}) };
+    for (const v of voci) if (!checklist[v.id]?.fatto) checklist[v.id] = { fatto: true, da: user?.nome_completo ?? null, il: oggiISO() };
     await salvaFase(f, {
+      checklist,
       stato: "completata",
       data_completamento: f.data_completamento ?? oggiISO(),
       completata_da: user?.nome_completo ?? null,
     }, `Passaggio ${f.numero} completato`);
+  }
+
+  /** Conferma o toglie una voce della check list; il passaggio avanza da solo */
+  async function spuntaVoce(f: FaseSchemaBando, voce: string, fatto: boolean) {
+    const checklist: Record<string, VoceChecklistConfermata> = { ...(f.checklist ?? {}) };
+    if (fatto) checklist[voce] = { fatto: true, da: user?.nome_completo ?? null, il: oggiISO() };
+    else delete checklist[voce];
+    const { completa, confermate } = statoChecklist({ numero: f.numero, checklist });
+    const patch: Partial<FaseSchemaBando> = { checklist };
+    let messaggio = fatto ? "Voce confermata" : "Conferma tolta";
+    if (completa && f.stato !== "completata") {
+      Object.assign(patch, { stato: "completata", data_avvio: f.data_avvio ?? oggiISO(), data_completamento: oggiISO(), completata_da: user?.nome_completo ?? null });
+      messaggio = `Check list completa: passaggio ${f.numero} completato`;
+    } else if (!completa && f.stato === "completata") {
+      Object.assign(patch, { stato: "in_corso", data_completamento: null, completata_da: null });
+      messaggio = `Passaggio ${f.numero} riaperto`;
+    } else if (confermate > 0 && f.stato === "da_fare") {
+      Object.assign(patch, { stato: "in_corso", data_avvio: f.data_avvio ?? oggiISO() });
+    }
+    setBusy(true);
+    await salvaFase(f, patch, messaggio);
+    setBusy(false);
   }
 
   function apriFase(f: FaseSchemaBando) {
@@ -151,6 +185,10 @@ export default function SchemaBandoDetail() {
     if (!faseAperta || !formFase) return;
     if (formFase.stato === "completata" && !formFase.data_completamento) {
       toast.error("Indica la data in cui il passaggio è stato completato");
+      return;
+    }
+    if (formFase.stato === "completata" && faseAperta.stato !== "completata" && !statoChecklist(faseAperta).completa) {
+      toast.error("Conferma prima tutte le voci della check list del passaggio");
       return;
     }
     setBusy(true);
@@ -184,6 +222,11 @@ export default function SchemaBandoDetail() {
       azione: formSchema.azione?.trim() || null,
       descrizione: formSchema.descrizione?.trim() || null,
       dotazione_finanziaria: formSchema.dotazione_finanziaria ?? 0,
+      tipologia_intervento: formSchema.tipologia_intervento?.trim() || null,
+      azione_ssl: formSchema.azione_ssl ?? null,
+      aliquota_sostegno: formSchema.aliquota_sostegno ?? null,
+      spesa_minima: formSchema.spesa_minima ?? null,
+      spesa_massima: formSchema.spesa_massima ?? null,
       de_minimis: deMinimis,
       stato: formSchema.stato ?? s.stato,
       note: formSchema.note?.trim() || null,
@@ -333,6 +376,30 @@ export default function SchemaBandoDetail() {
                       </dl>
                     )}
                     {f.note && <p className="text-xs text-gray-700 whitespace-pre-wrap">{f.note}</p>}
+                    {f.stato !== "non_applicabile" && (CHECKLIST_FASI_SCHEMA[f.numero] ?? []).length > 0 && (
+                      <fieldset className="pt-1">
+                        <legend className="text-xs font-medium text-gray-700">
+                          Check list — {statoChecklist(f).confermate}/{statoChecklist(f).voci.length} confermate
+                        </legend>
+                        <ul className="mt-1 space-y-1">
+                          {(CHECKLIST_FASI_SCHEMA[f.numero] ?? []).map((v) => {
+                            const c = f.checklist?.[v.id];
+                            return (
+                              <li key={v.id}>
+                                <label className={clsx("flex items-start gap-2 text-xs", write ? "cursor-pointer" : "")}>
+                                  <input type="checkbox" className="mt-0.5 h-3.5 w-3.5" checked={!!c?.fatto} disabled={!write || busy}
+                                    onChange={(e) => void spuntaVoce(f, v.id, e.target.checked)} />
+                                  <span className={clsx(c?.fatto ? "text-gray-500" : "text-gray-800")}>
+                                    {v.testo}
+                                    {c?.fatto && <span className="text-gray-400"> — {[c.da, c.il && formatDate(c.il)].filter(Boolean).join(", ")}</span>}
+                                  </span>
+                                </label>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </fieldset>
+                    )}
                     {guida && (
                       <details className="text-xs text-gray-600" open={corrente}>
                         <summary className="cursor-pointer text-primary-700 hover:underline w-fit">Cosa prevede questo passaggio</summary>
@@ -346,7 +413,7 @@ export default function SchemaBandoDetail() {
                         </button>
                         {f.stato !== "completata" && f.stato !== "non_applicabile" && (
                           <button className="btn-ghost text-xs py-1 text-green-800" onClick={() => completaRapido(f)}>
-                            <CheckCircle2 size={14} aria-hidden="true" /> Segna completato oggi
+                            <CheckCircle2 size={14} aria-hidden="true" /> {statoChecklist(f).completa ? "Segna completato oggi" : "Conferma tutto e completa oggi"}
                           </button>
                         )}
                       </div>
@@ -396,9 +463,16 @@ export default function SchemaBandoDetail() {
           <section className="card p-4 space-y-2 text-sm" aria-labelledby="titolo-dati-schema">
             <h2 id="titolo-dati-schema" className="font-semibold text-gray-900">Dati dello schema</h2>
             <dl className="space-y-1.5">
+              {s.tipologia_intervento && <Riga label="Tipologia di intervento" value={s.tipologia_intervento} />}
+              <Riga label="Strategia (SSL)" value={s.azione_ssl ? `Azione ${s.azione_ssl}` : "Collegamento automatico dal codice intervento"} />
               <Riga label="Dotazione" value={formatCurrency(s.dotazione_finanziaria)} />
+              {s.aliquota_sostegno !== null && s.aliquota_sostegno !== undefined && <Riga label="Aliquota di sostegno" value={`${s.aliquota_sostegno}%`} />}
+              {(s.spesa_minima || s.spesa_massima) ? (
+                <Riga label="Spesa ammissibile" value={[s.spesa_minima && `da ${formatCurrency(s.spesa_minima)}`, s.spesa_massima && `a ${formatCurrency(s.spesa_massima)}`].filter(Boolean).join(" ")} />
+              ) : null}
               <Riga label="Regime de minimis" value={s.de_minimis ? "Sì" : "No"} />
               <Riga label="Creato il" value={formatDate(s.created_at)} />
+              {s.file_origine && <Riga label="Importato da" value={<span className="break-all">{s.file_origine}</span>} />}
             </dl>
             {s.descrizione && <p className="text-gray-700 whitespace-pre-wrap pt-2 border-t">{s.descrizione}</p>}
             {s.note && <p className="text-gray-700 whitespace-pre-wrap pt-2 border-t">{s.note}</p>}
@@ -416,6 +490,12 @@ export default function SchemaBandoDetail() {
         {faseAperta && formFase && (
           <div className="space-y-5">
             <p className="text-sm text-gray-700">{GUIDA_FASI_SCHEMA[faseAperta.numero]?.cosa}</p>
+            {statoChecklist(faseAperta).voci.length > 0 && !statoChecklist(faseAperta).completa && faseAperta.stato !== "non_applicabile" && (
+              <p className="text-xs text-amber-800 bg-amber-50 rounded p-2">
+                Check list: {statoChecklist(faseAperta).confermate}/{statoChecklist(faseAperta).voci.length} voci confermate. Il passaggio si può
+                segnare come completato solo dopo averle confermate tutte (nell'elenco dell'iter).
+              </p>
+            )}
             <form onSubmit={handleSalvaFase} className="space-y-4">
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div>
@@ -484,6 +564,28 @@ export default function SchemaBandoDetail() {
             <div>
               <label htmlFor="ms-azione" className="label">Azione</label>
               <input id="ms-azione" className="input" value={formSchema.azione ?? ""} onChange={(e) => setFormSchema({ ...formSchema, azione: e.target.value })} />
+            </div>
+          </div>
+          <SelectAzioneSsl value={formSchema.azione_ssl ?? null} onChange={(v) => setFormSchema({ ...formSchema, azione_ssl: v })} />
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+            <div>
+              <label htmlFor="ms-tipologia" className="label">Tipologia di intervento</label>
+              <input id="ms-tipologia" className="input" placeholder="es. SRD01" value={formSchema.tipologia_intervento ?? ""} onChange={(e) => setFormSchema({ ...formSchema, tipologia_intervento: e.target.value.toUpperCase() })} />
+            </div>
+            <div>
+              <label htmlFor="ms-aliquota" className="label">Aliquota (%)</label>
+              <input id="ms-aliquota" className="input" type="number" min="0" max="100" step="0.01" value={formSchema.aliquota_sostegno ?? ""}
+                onChange={(e) => setFormSchema({ ...formSchema, aliquota_sostegno: e.target.value === "" ? null : parseFloat(e.target.value) })} />
+            </div>
+            <div>
+              <label htmlFor="ms-min" className="label">Spesa minima (€)</label>
+              <input id="ms-min" className="input" type="number" min="0" step="0.01" value={formSchema.spesa_minima ?? ""}
+                onChange={(e) => setFormSchema({ ...formSchema, spesa_minima: e.target.value === "" ? null : parseFloat(e.target.value) })} />
+            </div>
+            <div>
+              <label htmlFor="ms-max" className="label">Spesa massima (€)</label>
+              <input id="ms-max" className="input" type="number" min="0" step="0.01" value={formSchema.spesa_massima ?? ""}
+                onChange={(e) => setFormSchema({ ...formSchema, spesa_massima: e.target.value === "" ? null : parseFloat(e.target.value) })} />
             </div>
           </div>
           <div>

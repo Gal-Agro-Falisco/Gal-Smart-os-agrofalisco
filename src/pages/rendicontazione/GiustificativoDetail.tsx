@@ -8,11 +8,12 @@ import { useAuthStore, canWrite } from "../../stores/auth";
 import { useGalStore } from "../../stores/gal";
 import { formatCurrency, formatDate, logAudit, messaggioErrore } from "../../lib/utils";
 import { toast } from "sonner";
-import { ArrowLeft, Plus, Edit2, Trash2, Ban, Upload, Download, FileText, Link2, ExternalLink, PackageOpen } from "lucide-react";
+import { ArrowLeft, Plus, Edit2, Trash2, Ban, Upload, Download, FileText, Link2, ExternalLink, PackageOpen, Wand2 } from "lucide-react";
 import Modal from "../../components/ui/Modal";
 import ConfirmDialog from "../../components/ui/ConfirmDialog";
 import JSZip from "jszip";
-import type { Giustificativo, PagamentoGiustificativo, RigaImputazione, VocePrevisione, Periodo, Procedura, DocumentoGiustificativo, Intervento, TipologiaSpesa, CapitoloLookup } from "../../types";
+import { regolaDelFornitore, salvaRegola } from "../../lib/rendicontazioneAuto";
+import type { RegolaFornitore, Giustificativo, PagamentoGiustificativo, RigaImputazione, VocePrevisione, Periodo, Procedura, DocumentoGiustificativo, Intervento, TipologiaSpesa, CapitoloLookup } from "../../types";
 
 const STATO_COLORS: Record<string, string> = {
   da_pagare: "bg-yellow-100 text-yellow-700",
@@ -84,6 +85,8 @@ export default function GiustificativoDetail() {
   const [showRigaModal, setShowRigaModal] = useState(false);
   const [editingRigaId, setEditingRigaId] = useState<string | null>(null);
   const [rigaForm, setRigaForm] = useState({ ...EMPTY_RIGA });
+  const [regola, setRegola] = useState<RegolaFornitore | null>(null);
+  const [ricordaRegola, setRicordaRegola] = useState(false);
 
   const [showEditModal, setShowEditModal] = useState(false);
   const [editForm, setEditForm] = useState({
@@ -111,6 +114,10 @@ export default function GiustificativoDetail() {
       supabase.from("gal_documenti_giustificativo").select("*").eq("giustificativo_id", id).order("tipo").order("created_at"),
     ]);
     setGiust(g as Giustificativo);
+    if (g) {
+      const gg = g as Giustificativo;
+      setRegola(await regolaDelFornitore(gg.fornitore_piva, gg.fornitore_id));
+    }
     setPagamenti((p ?? []) as PagamentoGiustificativo[]);
     setRighe((r ?? []) as RigaImputazione[]);
     setDocumenti((d ?? []) as DocumentoGiustificativo[]);
@@ -296,16 +303,33 @@ export default function GiustificativoDetail() {
   }
 
   // ── Righe imputazione ──────────────────────────────────
+  /** Scelta della voce di previsione: compila intervento, tipologia, voce, capitolo e anche periodo SES e misura */
   function handleVoceSelect(voceId: string) {
     if (!voceId) { setRigaForm((f) => ({ ...f, voce_previsione_id: "" })); return; }
     const v = vociPrevisione.find((vp) => vp.id === voceId);
-    if (v) setRigaForm((f) => ({ ...f, voce_previsione_id: v.id, intervento: v.intervento, tipologia_spesa: v.tipologia_spesa, voce: v.voce, capitolo: v.capitolo }));
+    if (!v) return;
+    const per = v.periodo_id ? periodi.find((p) => p.id === v.periodo_id) : undefined;
+    setRigaForm((f) => ({
+      ...f, voce_previsione_id: v.id, intervento: v.intervento, tipologia_spesa: v.tipologia_spesa, voce: v.voce, capitolo: v.capitolo,
+      periodo_id: f.periodo_id || v.periodo_id || "",
+      misura: f.misura || per?.misura || "",
+      sotto_misura: f.misura ? f.sotto_misura : per?.sotto_misura || "",
+    }));
   }
+
+  const fornitoreConPiva = !!(giust?.fornitore_piva || giust?.fornitore_id);
 
   function openNewRiga() {
     setEditingRigaId(null);
+    setRicordaRegola(!regola && fornitoreConPiva);
+    const r = regola;
     setRigaForm({
       ...EMPTY_RIGA,
+      ...(r ? {
+        voce_previsione_id: r.voce_previsione_id ?? "", intervento: r.intervento ?? "", tipologia_spesa: r.tipologia_spesa ?? "",
+        capitolo: r.capitolo ?? "", voce: r.voce ?? "", categoria_spesa: r.categoria_spesa || EMPTY_RIGA.categoria_spesa,
+        misura: r.misura ?? "", sotto_misura: r.sotto_misura ?? "", periodo_id: r.periodo_id ?? "", tipo_acconto: r.tipo_acconto ?? "",
+      } : {}),
       imponibile_imputato: giust?.imponibile ?? 0,
       iva_imputato: giust?.iva ?? 0,
       imponibile_richiesto: null,
@@ -316,6 +340,7 @@ export default function GiustificativoDetail() {
   }
   function openEditRiga(r: RigaImputazione) {
     setEditingRigaId(r.id);
+    setRicordaRegola(false);
     setRigaForm({ misura: r.misura, sotto_misura: r.sotto_misura ?? "", categoria_spesa: r.categoria_spesa, imponibile_imputato: r.imponibile_imputato, iva_imputato: r.iva_imputato, eleggibile: r.eleggibile, note: r.note ?? "", periodo_id: r.periodo_id ?? "", intervento: r.intervento ?? "", tipologia_spesa: r.tipologia_spesa ?? "", voce: r.voce ?? "", capitolo: r.capitolo ?? "", voce_previsione_id: r.voce_previsione_id ?? "", tipo_acconto: r.tipo_acconto ?? "", imponibile_richiesto: r.imponibile_richiesto, iva_richiesta: r.iva_richiesta, totale_richiesto: r.totale_richiesto });
     setShowRigaModal(true);
   }
@@ -347,6 +372,20 @@ export default function GiustificativoDetail() {
       ({ error } = await supabase.from("gal_righe_imputazione").insert(payload));
     }
     if (error) { toast.error(messaggioErrore(error)); return; }
+    if (ricordaRegola && giust) {
+      try {
+        await salvaRegola({ id: giust.fornitore_id, piva: giust.fornitore_piva, denominazione: giust.fornitore_denominazione }, {
+          voce_previsione_id: rigaForm.voce_previsione_id || null, intervento: rigaForm.intervento || null,
+          tipologia_spesa: rigaForm.tipologia_spesa || null, capitolo: rigaForm.capitolo || null, voce: rigaForm.voce || null,
+          categoria_spesa: rigaForm.categoria_spesa || null, misura: rigaForm.misura || null, sotto_misura: rigaForm.sotto_misura || null,
+          periodo_id: rigaForm.periodo_id || null, tipo_acconto: rigaForm.tipo_acconto || null,
+        });
+        toast.success("Regola del fornitore salvata: le prossime fatture si imputeranno così");
+      } catch (err) {
+        console.error(err);
+        toast.error("Riga salvata, ma la regola del fornitore non è stata memorizzata");
+      }
+    }
     toast.success(editingRigaId ? "Riga aggiornata" : "Riga aggiunta");
     setShowRigaModal(false); setEditingRigaId(null); setRigaForm({ ...EMPTY_RIGA }); load();
   }
@@ -517,7 +556,13 @@ export default function GiustificativoDetail() {
       {/* Righe imputazione */}
       <div>
         <div className="flex items-center justify-between mb-3">
-          <h2 className="font-semibold">Imputazione</h2>
+          <h2 className="font-semibold flex items-center gap-2">Imputazione
+            {regola && (
+              <Link to="/regole-fornitori" className="badge bg-violet-50 text-violet-700 border border-violet-200 font-normal" title="Le nuove righe partono da questa regola">
+                <Wand2 size={12} className="mr-1" aria-hidden="true" />Regola fornitore: {[regola.intervento, regola.capitolo && `Cap. ${regola.capitolo}`, regola.categoria_spesa?.replace(/_/g, " ")].filter(Boolean).join(" · ") || "attiva"}
+              </Link>
+            )}
+          </h2>
           {write && <button className="btn-secondary" onClick={openNewRiga}><Plus size={16} /> Aggiungi riga</button>}
         </div>
         <div className="card divide-y divide-gray-100">
@@ -719,6 +764,15 @@ export default function GiustificativoDetail() {
             </div>
           </div>
 
+          {fornitoreConPiva && (
+            <div className="flex items-start gap-2 bg-violet-50 border border-violet-200 rounded-lg p-2">
+              <input type="checkbox" id="ricorda-regola" className="mt-0.5" checked={ricordaRegola} onChange={(e) => setRicordaRegola(e.target.checked)} />
+              <label htmlFor="ricorda-regola" className="text-sm text-violet-900">
+                {regola ? "Aggiorna la regola" : "Ricorda queste scelte"} per le prossime fatture di <strong>{giust.fornitore_denominazione || giust.fornitore_piva}</strong>
+                <span className="block text-xs text-violet-700">Intervento, tipologia, capitolo, voce, categoria, misura, periodo e rata verranno proposti in automatico.</span>
+              </label>
+            </div>
+          )}
           <div className="flex items-center gap-2">
             <input type="checkbox" id="eleggibile" checked={rigaForm.eleggibile} onChange={(e) => setRigaForm({ ...rigaForm, eleggibile: e.target.checked })} />
             <label htmlFor="eleggibile" className="text-sm">Spesa eleggibile</label>

@@ -396,6 +396,21 @@ $$;
 REVOKE ALL ON FUNCTION gal_crea_schema_bando(text, text, text, text, text, numeric, boolean) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION gal_crea_schema_bando(text, text, text, text, text, numeric, boolean) TO authenticated;
 
+-- Dati letti dal testo del bando (importazione da Word) e check list di ogni passaggio
+ALTER TABLE gal_schemi_bando ADD COLUMN IF NOT EXISTS tipologia_intervento text;
+ALTER TABLE gal_schemi_bando ADD COLUMN IF NOT EXISTS aliquota_sostegno numeric(5,2);
+ALTER TABLE gal_schemi_bando ADD COLUMN IF NOT EXISTS spesa_minima numeric(14,2);
+ALTER TABLE gal_schemi_bando ADD COLUMN IF NOT EXISTS spesa_massima numeric(14,2);
+ALTER TABLE gal_schemi_bando ADD COLUMN IF NOT EXISTS file_origine text;
+-- { "<voce>": { "fatto": true, "da": "Nome", "il": "2026-12-19" } }
+ALTER TABLE gal_schemi_bando_fasi ADD COLUMN IF NOT EXISTS checklist jsonb NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE gal_schemi_bando DROP CONSTRAINT IF EXISTS schemi_aliquota_valida;
+ALTER TABLE gal_schemi_bando ADD CONSTRAINT schemi_aliquota_valida
+  CHECK (aliquota_sostegno IS NULL OR (aliquota_sostegno >= 0 AND aliquota_sostegno <= 100));
+ALTER TABLE gal_schemi_bando_fasi DROP CONSTRAINT IF EXISTS schemi_fasi_checklist_oggetto;
+ALTER TABLE gal_schemi_bando_fasi ADD CONSTRAINT schemi_fasi_checklist_oggetto
+  CHECK (jsonb_typeof(checklist) = 'object');
+
 -- ----------------------------------------------------------------------------
 -- 5. Organi sociali
 -- ----------------------------------------------------------------------------
@@ -1081,6 +1096,157 @@ DROP POLICY IF EXISTS lettura ON gal_mandati_contatori;
 CREATE POLICY lettura ON gal_mandati_contatori FOR SELECT TO authenticated USING (gal_utente_attivo());
 
 -- ----------------------------------------------------------------------------
+-- 10 ter. Fatture ricevute (Fatturazione CGN, sola lettura) e regole per fornitore
+-- ----------------------------------------------------------------------------
+-- Origine della scadenza: inserita a mano, importata da CGN o ricostruita dai giustificativi.
+-- CUP e CIG restano obbligatori per le scadenze inserite a mano; per quelle importate
+-- possono mancare (la fattura del fornitore non sempre li riporta) e restano "da verificare".
+ALTER TABLE gal_scadenze_pagamento ADD COLUMN IF NOT EXISTS origine text NOT NULL DEFAULT 'manuale';
+ALTER TABLE gal_scadenze_pagamento ADD COLUMN IF NOT EXISTS sdi_identificativo text;
+ALTER TABLE gal_scadenze_pagamento ADD COLUMN IF NOT EXISTS cgn_id_lotto text;
+ALTER TABLE gal_scadenze_pagamento ADD COLUMN IF NOT EXISTS xml_path text;
+ALTER TABLE gal_scadenze_pagamento ADD COLUMN IF NOT EXISTS xml_nome text;
+ALTER TABLE gal_scadenze_pagamento DROP CONSTRAINT IF EXISTS scadenze_origine_valida;
+ALTER TABLE gal_scadenze_pagamento ADD CONSTRAINT scadenze_origine_valida
+  CHECK (origine IN ('manuale', 'cgn', 'xml', 'giustificativo'));
+ALTER TABLE gal_scadenze_pagamento DROP CONSTRAINT IF EXISTS scadenze_cup_valorizzato;
+ALTER TABLE gal_scadenze_pagamento ADD CONSTRAINT scadenze_cup_valorizzato
+  CHECK (origine <> 'manuale' OR length(trim(cup)) > 0);
+ALTER TABLE gal_scadenze_pagamento DROP CONSTRAINT IF EXISTS scadenze_cig_o_motivo;
+ALTER TABLE gal_scadenze_pagamento ADD CONSTRAINT scadenze_cig_o_motivo CHECK (
+  origine <> 'manuale'
+  OR cig_esente AND length(coalesce(trim(cig_motivo_esenzione), '')) > 0
+  OR NOT cig_esente AND length(coalesce(trim(cig), '')) > 0
+);
+-- Lo stesso lotto ricevuto non si importa due volte
+CREATE UNIQUE INDEX IF NOT EXISTS gal_scadenze_lotto_cgn_unico
+  ON gal_scadenze_pagamento (cgn_id_lotto) WHERE cgn_id_lotto IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_scadenze_giustificativo ON gal_scadenze_pagamento(giustificativo_id);
+
+-- Regola di rendicontazione di un fornitore: come si imputano le sue fatture.
+-- Si riconosce dalla partita IVA (o dal codice fiscale) scritta in fattura.
+CREATE TABLE IF NOT EXISTS gal_regole_fornitore (
+  id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  gal_id              uuid NOT NULL DEFAULT gal_id_unico() REFERENCES gal_gal(id) ON DELETE CASCADE,
+  fornitore_id        uuid REFERENCES gal_fornitori(id) ON DELETE CASCADE,
+  partita_iva         text,
+  denominazione       text,
+  voce_previsione_id  uuid REFERENCES gal_voci_previsione(id) ON DELETE SET NULL,
+  intervento          text,
+  tipologia_spesa     text,
+  capitolo            text,
+  voce                text,
+  categoria_spesa     text,
+  misura              text,
+  sotto_misura        text,
+  periodo_id          uuid REFERENCES gal_periodi_ses(id) ON DELETE SET NULL,
+  tipo_acconto        text,
+  attiva              boolean NOT NULL DEFAULT true,
+  note                text,
+  created_at          timestamptz DEFAULT now(),
+  updated_at          timestamptz DEFAULT now(),
+  CONSTRAINT regole_fornitore_chiave CHECK (fornitore_id IS NOT NULL OR length(trim(coalesce(partita_iva, ''))) > 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS gal_regole_fornitore_piva
+  ON gal_regole_fornitore (upper(trim(partita_iva))) WHERE partita_iva IS NOT NULL;
+
+-- Credenziali per Fatturazione CGN (una sola riga), inserite in Impostazioni.
+-- Le usa il ponte /api/cgn sul server; le leggono solo admin e operatori, le modifica solo l'admin.
+CREATE TABLE IF NOT EXISTS gal_integrazione_cgn (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  gal_id          uuid NOT NULL DEFAULT gal_id_unico() REFERENCES gal_gal(id) ON DELETE CASCADE,
+  api_key         text,
+  codice_fiscale  text,
+  created_at      timestamptz DEFAULT now(),
+  updated_at      timestamptz DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS gal_integrazione_cgn_una_riga ON gal_integrazione_cgn ((true));
+INSERT INTO gal_integrazione_cgn (gal_id)
+SELECT gal_id_unico() WHERE NOT EXISTS (SELECT 1 FROM gal_integrazione_cgn);
+-- Dati del portale CGN (Subscription-Key obbligatoria; client id/secret solo se CGN li ha forniti)
+ALTER TABLE gal_integrazione_cgn ADD COLUMN IF NOT EXISTS subscription_key text;
+ALTER TABLE gal_integrazione_cgn ADD COLUMN IF NOT EXISTS client_id text;
+ALTER TABLE gal_integrazione_cgn ADD COLUMN IF NOT EXISTS client_secret text;
+ALTER TABLE gal_integrazione_cgn ADD COLUMN IF NOT EXISTS base_url text;
+ALTER TABLE gal_integrazione_cgn ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS lettura ON gal_integrazione_cgn;
+DROP POLICY IF EXISTS modifica ON gal_integrazione_cgn;
+CREATE POLICY lettura ON gal_integrazione_cgn FOR SELECT TO authenticated USING (gal_is_operatore());
+CREATE POLICY modifica ON gal_integrazione_cgn FOR UPDATE TO authenticated USING (gal_is_admin()) WITH CHECK (gal_is_admin());
+
+-- ----------------------------------------------------------------------------
+-- 10 quater. Strategia di Sviluppo Locale (SSL) e monitoraggio
+-- ----------------------------------------------------------------------------
+-- Strategia di Sviluppo Locale (SSL): piano finanziario approvato e sue rimodulazioni.
+-- Una sola versione "approvata" alla volta: è quella su cui si misura l'avanzamento.
+CREATE TABLE IF NOT EXISTS gal_ssl_versioni (
+  id                 uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  gal_id             uuid NOT NULL DEFAULT gal_id_unico() REFERENCES gal_gal(id) ON DELETE CASCADE,
+  titolo             text NOT NULL,
+  stato              text NOT NULL DEFAULT 'bozza' CHECK (stato IN ('bozza', 'approvata', 'superata')),
+  data_approvazione  date,
+  atto_approvazione  text,
+  perc_feasr         numeric(5,2) NOT NULL DEFAULT 40.70 CHECK (perc_feasr >= 0 AND perc_feasr <= 100),
+  note               text,
+  created_at         timestamptz DEFAULT now(),
+  updated_at         timestamptz DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS gal_ssl_una_approvata ON gal_ssl_versioni ((true)) WHERE stato = 'approvata';
+
+-- Righe del piano finanziario. "codice_azione" è la chiave stabile (es. A.O1, A.S1, A.C1, B1, B2)
+-- usata per collegare bandi e schemi; "codice_intervento" è il codice CSR (es. SRD01).
+CREATE TABLE IF NOT EXISTS gal_ssl_azioni (
+  id                       uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  gal_id                   uuid NOT NULL DEFAULT gal_id_unico() REFERENCES gal_gal(id) ON DELETE CASCADE,
+  versione_id              uuid NOT NULL REFERENCES gal_ssl_versioni(id) ON DELETE CASCADE,
+  ordine                   integer NOT NULL DEFAULT 0,
+  sottointervento          text NOT NULL CHECK (sottointervento IN ('A', 'B')),
+  tipo_azione              text NOT NULL CHECK (tipo_azione IN ('ordinaria', 'specifica', 'cooperazione', 'gestione', 'animazione')),
+  codice_azione            text NOT NULL,
+  etichetta                text,
+  codice_intervento        text,
+  descrizione              text,
+  costo_totale             numeric(14,2) NOT NULL DEFAULT 0 CHECK (costo_totale >= 0),
+  spesa_pubblica           numeric(14,2) NOT NULL DEFAULT 0 CHECK (spesa_pubblica >= 0),
+  quota_feasr              numeric(14,2) NOT NULL DEFAULT 0 CHECK (quota_feasr >= 0),
+  -- Solo sottointervento B: misura della rendicontazione (es. "19.4" o "19.4.1") da cui leggere le spese
+  misura_rendicontazione   text,
+  note                     text,
+  created_at               timestamptz DEFAULT now(),
+  updated_at               timestamptz DEFAULT now(),
+  CONSTRAINT ssl_spesa_entro_costo CHECK (spesa_pubblica <= costo_totale + 0.01)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS gal_ssl_azione_unica ON gal_ssl_azioni (versione_id, upper(codice_azione));
+CREATE INDEX IF NOT EXISTS idx_ssl_azioni_versione ON gal_ssl_azioni(versione_id);
+
+-- Collegamento di bandi e schemi di bando all'azione della strategia
+ALTER TABLE gal_bandi ADD COLUMN IF NOT EXISTS azione_ssl text;
+ALTER TABLE gal_bandi ADD COLUMN IF NOT EXISTS tipologia_intervento text;
+ALTER TABLE gal_schemi_bando ADD COLUMN IF NOT EXISTS azione_ssl text;
+
+-- Approva una versione della strategia: la precedente approvata diventa "superata" (tutto o niente)
+CREATE OR REPLACE FUNCTION gal_approva_strategia(p_versione uuid, p_data date, p_atto text)
+RETURNS void LANGUAGE plpgsql
+SET search_path = public
+AS $$
+BEGIN
+  IF NOT gal_is_operatore() THEN
+    RAISE EXCEPTION 'Operazione non consentita';
+  END IF;
+  UPDATE gal_ssl_versioni SET stato = 'superata' WHERE stato = 'approvata' AND id <> p_versione;
+  UPDATE gal_ssl_versioni
+     SET stato = 'approvata', data_approvazione = coalesce(p_data, current_date),
+         atto_approvazione = coalesce(nullif(trim(p_atto), ''), atto_approvazione)
+   WHERE id = p_versione;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Versione della strategia non trovata';
+  END IF;
+END;
+$$;
+REVOKE ALL ON FUNCTION gal_approva_strategia(uuid, date, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION gal_approva_strategia(uuid, date, text) TO authenticated;
+
+-- ----------------------------------------------------------------------------
 -- 11. Trigger updated_at, indici
 -- ----------------------------------------------------------------------------
 DO $$
@@ -1129,11 +1295,12 @@ DECLARE
     'gal_bandi', 'gal_domande_sostegno', 'gal_schemi_bando', 'gal_soci', 'gal_organi', 'gal_sedute', 'gal_delibere',
     'gal_fornitori', 'gal_periodi_ses', 'gal_interventi', 'gal_tipologie_spesa', 'gal_capitoli',
     'gal_voci_previsione', 'gal_giustificativi', 'gal_procedure', 'gal_contratti', 'gal_fascicoli',
-    'gal_agenda_pratiche', 'gal_conti', 'gal_scadenze_pagamento', 'gal_movimenti_cassa', 'gal_mandati'];
+    'gal_agenda_pratiche', 'gal_conti', 'gal_scadenze_pagamento', 'gal_movimenti_cassa', 'gal_mandati',
+    'gal_ssl_versioni'];
   dettagli text[] := ARRAY[
     'gal_pagamenti_bando', 'gal_schemi_bando_fasi', 'gal_quote_sociali', 'gal_componenti', 'gal_pagamenti_giust',
     'gal_righe_imputazione', 'gal_documenti_giustificativo', 'gal_procedure_invitati',
-    'gal_agenda_checklist', 'gal_agenda_note'];
+    'gal_agenda_checklist', 'gal_agenda_note', 'gal_regole_fornitore', 'gal_ssl_azioni'];
 BEGIN
   FOREACH t IN ARRAY principali || dettagli LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);

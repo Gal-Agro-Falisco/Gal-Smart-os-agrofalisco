@@ -36,10 +36,11 @@ const navItems: NavItem[] = [
     ],
   },
   {
-    label: "Bandi",
+    label: "Strategia e bandi",
     icon: <ScrollText size={18} />,
     module: "bandi",
     children: [
+      { label: "Strategia (SSL)", path: "/strategia" },
       { label: "Schemi di bando", path: "/schemi-bando" },
       { label: "Bandi attivi", path: "/bandi" },
       { label: "Domande di sostegno", path: "/domande" },
@@ -64,6 +65,7 @@ const navItems: NavItem[] = [
     children: [
       { label: "Giustificativi", path: "/giustificativi" },
       { label: "Fornitori", path: "/fornitori" },
+      { label: "Regole fornitori", path: "/regole-fornitori" },
       { label: "Previsione", path: "/previsione" },
       { label: "Quadro rendicontazione", path: "/quadro-rendicontazione" },
       { label: "Report SES", path: "/report-ses" },

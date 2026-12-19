@@ -47,10 +47,51 @@ export interface Bando {
   stato: StatoBando;
   data_apertura: string | null;
   data_chiusura: string | null;
+  /** Azione della strategia (SSL) finanziata dal bando, es. A.O1 */
+  azione_ssl: string | null;
+  /** Tipologia di intervento del CSR, es. SRD01 */
+  tipologia_intervento: string | null;
   created_at: string;
   updated_at: string;
   // join
   num_domande?: number;
+}
+
+// ─── Strategia di Sviluppo Locale (SSL) ─────────────────────────
+export type StatoVersioneSsl = "bozza" | "approvata" | "superata";
+export type TipoAzioneSsl = "ordinaria" | "specifica" | "cooperazione" | "gestione" | "animazione";
+
+export interface VersioneSsl {
+  id: string;
+  gal_id: string;
+  titolo: string;
+  stato: StatoVersioneSsl;
+  data_approvazione: string | null;
+  atto_approvazione: string | null;
+  perc_feasr: number;
+  note: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AzioneSsl {
+  id: string;
+  gal_id: string;
+  versione_id: string;
+  ordine: number;
+  sottointervento: "A" | "B";
+  tipo_azione: TipoAzioneSsl;
+  codice_azione: string;
+  etichetta: string | null;
+  codice_intervento: string | null;
+  descrizione: string | null;
+  costo_totale: number;
+  spesa_pubblica: number;
+  quota_feasr: number;
+  misura_rendicontazione: string | null;
+  note: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export type StatoSchemaBando = "in_corso" | "pubblicato" | "sospeso" | "annullato";
@@ -66,6 +107,15 @@ export interface SchemaBando {
   descrizione: string | null;
   dotazione_finanziaria: number;
   de_minimis: boolean;
+  /** Tipologia di intervento del CSR attivata dal bando (es. SRD01) */
+  tipologia_intervento: string | null;
+  aliquota_sostegno: number | null;
+  spesa_minima: number | null;
+  spesa_massima: number | null;
+  /** Nome del file Word da cui lo schema è stato importato */
+  file_origine: string | null;
+  /** Azione della strategia (SSL), es. A.O1 */
+  azione_ssl: string | null;
   stato: StatoSchemaBando;
   bando_id: string | null;
   note: string | null;
@@ -88,8 +138,16 @@ export interface FaseSchemaBando {
   riferimento: string | null;
   note: string | null;
   completata_da: string | null;
+  /** Voci della check list confermate: chiave voce → chi e quando */
+  checklist: Record<string, VoceChecklistConfermata>;
   created_at: string;
   updated_at: string;
+}
+
+export interface VoceChecklistConfermata {
+  fatto: boolean;
+  da?: string | null;
+  il?: string | null;
 }
 
 export type StatoDomanda =
@@ -598,6 +656,31 @@ export type TipoScadenzaPagamento =
 export type StatoScadenzaPagamento = "da_pagare" | "in_pagamento" | "pagata" | "annullata";
 export type ModalitaPagamento = "bonifico" | "f24" | "rid" | "carta" | "contanti" | "altro";
 
+export type OrigineScadenza = "manuale" | "cgn" | "xml" | "giustificativo";
+
+/** Regola di rendicontazione di un fornitore: come si imputano in automatico le sue fatture */
+export interface RegolaFornitore {
+  id: string;
+  gal_id: string;
+  fornitore_id: string | null;
+  partita_iva: string | null;
+  denominazione: string | null;
+  voce_previsione_id: string | null;
+  intervento: string | null;
+  tipologia_spesa: string | null;
+  capitolo: string | null;
+  voce: string | null;
+  categoria_spesa: string | null;
+  misura: string | null;
+  sotto_misura: string | null;
+  periodo_id: string | null;
+  tipo_acconto: string | null;
+  attiva: boolean;
+  note: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface ScadenzaPagamento {
   id: string;
   gal_id: string;
@@ -641,6 +724,12 @@ export interface ScadenzaPagamento {
   bonifico_path: string | null;
   bonifico_nome: string | null;
   scadenza_origine_id: string | null;
+  /** manuale = inserita a mano; cgn = fattura ricevuta importata da CGN; giustificativo = ricostruita dai giustificativi */
+  origine: OrigineScadenza;
+  sdi_identificativo: string | null;
+  cgn_id_lotto: string | null;
+  xml_path: string | null;
+  xml_nome: string | null;
   note: string | null;
   created_by: string | null;
   created_at: string;

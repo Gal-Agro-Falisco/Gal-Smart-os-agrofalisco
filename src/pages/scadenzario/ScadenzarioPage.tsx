@@ -8,10 +8,10 @@ import clsx from "clsx";
 import * as XLSX from "xlsx";
 import {
   Plus, Search, AlertTriangle, CalendarClock, Wallet, CheckCircle2, Receipt, FileSpreadsheet,
-  FileDown, Loader2, Paperclip, Landmark, ShieldCheck, ShieldAlert,
+  FileDown, Loader2, Paperclip, Landmark, ShieldCheck, ShieldAlert, CloudDownload, RefreshCcw, FileCheck2, FileCode2,
 } from "lucide-react";
 import { supabase } from "../../lib/supabase";
-import { useAuthStore, canWrite } from "../../stores/auth";
+import { useAuthStore, canWrite, isAdmin } from "../../stores/auth";
 import { useGalStore } from "../../stores/gal";
 import { formatCurrency, formatDate, logAudit } from "../../lib/utils";
 import { generateTablePdf, pdfDate, pdfEur } from "../../lib/pdf";
@@ -21,6 +21,10 @@ import {
   STATO_SCADENZA_COLORS, STATO_SCADENZA_LABELS, TIPO_SCADENZA_LABELS,
 } from "../../constants";
 import Modal from "../../components/ui/Modal";
+import ConfirmDialog from "../../components/ui/ConfirmDialog";
+import ImportaCgnModal from "../../components/scadenzario/ImportaCgnModal";
+import ImportaXmlModal from "../../components/scadenzario/ImportaXmlModal";
+import { allineaScadenzarioDaGiustificativi } from "../../lib/rendicontazioneAuto";
 import StatCard from "../../components/ui/StatCard";
 import ScadenzaForm, { scadenzaFormVuota, payloadDaForm, ScadenzaSubmitValues } from "../../components/scadenzario/ScadenzaForm";
 import type { ScadenzaPagamento, TipoScadenzaPagamento } from "../../types";
@@ -40,6 +44,27 @@ export default function ScadenzarioPage() {
   const [search, setSearch] = useState("");
   const [anno, setAnno] = useState<number>(new Date().getFullYear());
   const [showModal, setShowModal] = useState(false);
+  const [showCgn, setShowCgn] = useState(false);
+  const [showXml, setShowXml] = useState(false);
+  const [confermaAllinea, setConfermaAllinea] = useState(false);
+  const [allineando, setAllineando] = useState(false);
+
+  async function allinea() {
+    if (!currentGal || !user) return;
+    setConfermaAllinea(false);
+    setAllineando(true);
+    try {
+      const r = await allineaScadenzarioDaGiustificativi(currentGal.id);
+      await logAudit({ galId: currentGal.id, userId: user.id, username: user.nome_completo, azione: "INSERT", entita: "scadenza_pagamento", descrizione: `Allineamento con i giustificativi: ${r.create} inserite, ${r.collegate} collegate` });
+      toast.success(r.create + r.collegate ? `Scadenzario allineato: ${r.create} fatture inserite come pagate, ${r.collegate} collegate` : "Lo scadenzario era già allineato");
+      load();
+    } catch (err) {
+      console.error(err);
+      toast.error("Allineamento non riuscito. Hai eseguito l'aggiornamento del database di dicembre 2026?");
+    } finally {
+      setAllineando(false);
+    }
+  }
 
   async function load() {
     if (!currentGal) return;
@@ -203,6 +228,14 @@ export default function ScadenzarioPage() {
           <button className="btn-secondary" onClick={() => navigate("/cash-flow")}><Landmark size={16} /> Cash flow</button>
           <button className="btn-secondary" onClick={exportExcel} disabled={!filtrate.length}><FileSpreadsheet size={16} /> Excel</button>
           <button className="btn-secondary" onClick={exportPdf} disabled={!filtrate.length}><FileDown size={16} /> PDF</button>
+          {isAdmin(user) && (
+            <button className="btn-secondary" onClick={() => setConfermaAllinea(true)} disabled={allineando}
+              title="Inserisce come pagati i giustificativi già caricati che non sono nello scadenzario">
+              {allineando ? <Loader2 size={16} className="animate-spin" /> : <RefreshCcw size={16} />} Allinea con i giustificativi
+            </button>
+          )}
+          {write && <button className="btn-secondary" onClick={() => setShowXml(true)}><FileCode2 size={16} /> Importa file XML</button>}
+          {write && <button className="btn-secondary" onClick={() => setShowCgn(true)}><CloudDownload size={16} /> Importa da CGN</button>}
           {write && <button className="btn-primary" onClick={() => setShowModal(true)}><Plus size={16} /> Nuova scadenza</button>}
         </div>
       </div>
@@ -268,7 +301,10 @@ export default function ScadenzarioPage() {
                     <td className="table-cell">
                       <div className="font-medium text-gray-900 flex items-center gap-1.5">
                         {s.tipo === "f24" && <span className="badge bg-purple-100 text-purple-700">F24</span>}
+                        {s.origine === "cgn" && <span className="badge bg-sky-100 text-sky-700" title="Fattura ricevuta importata da CGN">CGN</span>}
+                        {s.origine === "xml" && <span className="badge bg-indigo-100 text-indigo-700" title="Fattura importata da file XML">XML</span>}
                         {s.beneficiario}
+                        {s.giustificativo_id && <span title="Rendicontata: collegata a un giustificativo"><FileCheck2 size={14} className="text-green-600" aria-label="Rendicontata" /></span>}
                       </div>
                       <div className="text-xs text-gray-500 max-w-md truncate">{s.descrizione}</div>
                     </td>
@@ -280,7 +316,7 @@ export default function ScadenzarioPage() {
                       <div className="flex items-center gap-1.5">
                         {traccOk ? <ShieldCheck size={14} className="text-green-600" /> : <ShieldAlert size={14} className="text-amber-500" />}
                         <div className="font-mono">
-                          <div>{s.cup}</div>
+                          <div>{s.cup || <span className="text-amber-600 font-sans">CUP da verificare</span>}</div>
                           <div className="text-gray-400">{s.cig_esente ? "CIG n.d." : s.cig}</div>
                         </div>
                       </div>
@@ -312,6 +348,21 @@ export default function ScadenzarioPage() {
           </table>
         )}
       </div>
+
+      {currentGal && showXml && (
+        <ImportaXmlModal open={showXml} galId={currentGal.id} onClose={() => setShowXml(false)} onImportate={load} />
+      )}
+      {currentGal && showCgn && (
+        <ImportaCgnModal open={showCgn} galId={currentGal.id} onClose={() => setShowCgn(false)} onImportate={load} />
+      )}
+      <ConfirmDialog
+        open={confermaAllinea}
+        title="Allineare lo scadenzario con i giustificativi?"
+        message="Ogni giustificativo (non annullato) che non è ancora nello scadenzario viene inserito come pagamento già effettuato, con data e importo dei suoi pagamenti. Le fatture già presenti con lo stesso numero e fornitore vengono solo collegate. I saldi dei conti nel cash flow non cambiano."
+        confirmLabel="Allinea"
+        onConfirm={allinea}
+        onCancel={() => setConfermaAllinea(false)}
+      />
 
       {currentGal && (
         <Modal open={showModal} onClose={() => setShowModal(false)} title="Nuova scadenza di pagamento" size="xl">
